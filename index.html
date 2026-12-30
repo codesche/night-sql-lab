@@ -36,6 +36,22 @@ h1,h2,h3,p{margin:0}
 h1{font-size:clamp(23px,2.6vw,32px);line-height:1.32;letter-spacing:-.055em}
 .intro{padding:30px 0 21px}
 .intro p{margin-top:6px;color:var(--sub);font-size:15px}
+.intro{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.dialects{display:flex;gap:3px;border:1px solid var(--line);border-radius:12px;background:white;padding:4px;max-width:100%}
+.dialects button{min-height:34px;font-size:14px;letter-spacing:0;border:none;color:var(--sub);padding:6px 13px}
+.dialects button[aria-pressed=true]{color:white;background:var(--brand)}
+.editor-title .clear{color:var(--brand);background:var(--soft);min-height:32px;padding:5px 10px}
+.editor-title .clear:hover{background:#e5defe}
+#dialectNote{border-top:1px solid var(--line);background:#f9faff;padding:9px 19px;color:#53607d;font-size:13px}
+#dialectNote code{background:none;padding:0;color:var(--brand);font-weight:bold}
+#modal .compare{font:13px/1.45 system-ui,sans-serif;text-align:left;white-space:nowrap}
+#modal .chosen{background:var(--soft);color:var(--brand);font-weight:700}
+@media(max-width:620px){
+  .dialects{width:100%;gap:1px;justify-content:space-between;padding:3px}
+  .dialects button{padding:6px clamp(3px,1vw,10px);font-size:clamp(11px,3.25vw,14px);flex:auto}
+  #dialectNote{padding:8px 14px;font-size:12px}
+  .editor-title .clear{font-size:12px}
+}
 nav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;background:#e9ecf5;border-radius:13px;padding:5px;margin-bottom:21px}
 nav button{gap:10px;color:var(--sub);min-height:46px;background:transparent;border:none;font-size:15px}
 nav button[aria-current]{background:#fff;color:var(--brand);box-shadow:0 1px 5px #28326a18}
@@ -181,8 +197,11 @@ dialog .actions{justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
 </div></header>
 <main class="wrap">
   <div class="intro">
-    <h1>JOIN 후 주문액이 왜 달라졌을까?</h1>
-    <p>주문 4건과 결제 5건으로 배우는 10분 SQL 실습</p>
+    <div>
+      <h1>JOIN 후 주문액이 왜 달라졌을까?</h1>
+      <p>주문 4건과 결제 5건으로 배우는 10분 SQL 실습</p>
+    </div>
+    <div class="dialects" id="modes" role="group" aria-label="실습 SQL 문법 선택"></div>
   </div>
   <nav id="steps" aria-label="실습 문제"></nav>
   <div class="grid">
@@ -228,8 +247,9 @@ dialog .actions{justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
       <section class="card">
         <div class="editor-title flex between">
           <h3 class="label"><i data-icon="code"></i>SQL 편집기</h3>
-          <small class="flex"><i class="dot"></i>SQLite</small>
+          <button class="clear" id="guide"><i data-icon="book"></i>문법 비교 · SQL 받기</button>
         </div>
+        <p id="dialectNote"></p>
         <div class="codebox">
           <pre id="lines" aria-hidden="true"></pre>
           <pre id="paint" aria-hidden="true"></pre>
@@ -278,14 +298,11 @@ document.querySelectorAll('[data-icon]').forEach(el => {
   const svg = icon(el.dataset.icon);
   if(el.tagName === 'I') el.outerHTML=svg; else el.innerHTML=svg;
 });
-const tasks = [
+const exercises = [
   {
     step:'합계 구하기',title:'두 표의 합계를 구해 보세요',
     prompt:'주문표와 결제표를 따로 집계하세요. <code>orders.amount</code>의 합계와 <code>payments.paid</code>의 합계를 한 행에 순서대로 출력하세요.',
-    starter:`SELECT
-  (SELECT amount FROM orders) AS order_total,
-  (SELECT paid FROM payments) AS payment_total;`,
-    hints:['시작 코드는 각 표에서 첫 번째 값만 가져옵니다. 모든 행을 더하려면 어떤 함수가 필요할까요?', '각 괄호 안에서 amount를 SUM(amount)로, paid를 SUM(paid)로 바꿔 보세요.'],
+    hints:['시작 코드는 각 표에서 첫 번째 값만 가져옵니다. 모든 행을 더하려면 어떤 함수가 필요할까요?'],
     solution:`SELECT
   (SELECT SUM(amount) FROM orders) AS order_total,
   (SELECT SUM(paid) FROM payments) AS payment_total;`,
@@ -343,7 +360,7 @@ LEFT JOIN by_order p ON o.order_id = p.order_id;`,
     tip:'결제표를 먼저 주문 번호로 묶고 모든 주문이 남는지 확인하세요.'
   }
 ];
-tasks[1].solution = tasks[1].starter;
+exercises[1].solution = exercises[1].starter;
 const base = {orders:[[101,10000],[102,20000],[104,20000],[105,30000]],
               payments:[[1,101,10000],[2,102,20000],[3,104,20000],[4,105,10000],[5,105,20000]]};
 const changed = {...base,payments:[...base.payments.slice(0,-1),[5,105,15000]]};
@@ -361,7 +378,113 @@ function expected(data, index){
 }
 
 const input=$('sql');
-const drafts=tasks.map(t=>t.starter), completed=new Set();
+// The workbooks share one data model. Each dialect owns its drafts and scores.
+const dialects = {
+  sqlite: {label:'SQLite', nullFn:'COALESCE', limit:'LIMIT 1', note:'브라우저에서 SQLite로 직접 실행합니다.'},
+  oracle: {label:'Oracle', nullFn:'NVL', limit:'FETCH FIRST 1 ROW ONLY', note:'Oracle 19c 기준 · 1번 문제의 바깥쪽 SELECT에서 FROM DUAL을 사용합니다.'},
+  mysql: {label:'MySQL', nullFn:'IFNULL', limit:'LIMIT 1', note:'MySQL 8 이상 기준 · 식별자는 백틱으로 감쌀 수 있습니다.'},
+  postgres: {label:'PostgreSQL', nullFn:'COALESCE', limit:'LIMIT 1', note:'정수 열에 ::integer를 붙여 형식을 명시할 수 있습니다.'},
+  mssql: {label:'MSSQL', nullFn:'ISNULL', limit:'TOP (1)', note:'SQL Server 기준 · SELECT 뒤에 TOP (1)을 쓰고 열 이름은 대괄호로 감쌀 수 있습니다.'}
+};
+function makeTasks(key){
+  const spec=dialects[key];
+  const list=exercises.map(t=>({...t,hints:[...t.hints]}));
+  const fromDual=key==='oracle'?'\nFROM DUAL':'';
+  const quote=col=>key==='mysql'?'\u0060'+col+'\u0060':key==='mssql'?'['+col+']':key==='postgres'?'"'+col+'"':col;
+  const limited=(col,name,sort)=>{
+    const head=key==='mssql'?'TOP (1) ':'';
+    const tail=key==='mssql'?'':' '+spec.limit;
+    return '(SELECT '+head+quote(col)+' FROM '+name+'\n   ORDER BY '+sort+tail+')';
+  };
+  list[0].starter='SELECT\n  '+limited('amount','orders','order_id')+' AS order_total,\n  '+
+    limited('paid','payments','payment_id')+' AS payment_total'+fromDual+';';
+  list[0].solution=exercises[0].solution.slice(0,-1)+fromDual+';';
+  list[0].hints[1]='두 하위 쿼리에서 정렬과 행 제한('+spec.limit+')을 제거하고 SUM(amount), SUM(paid)를 구하세요.'+
+    (key==='oracle'?' 바깥쪽 FROM DUAL은 남깁니다.':'');
+  for(const i of [1,2]){
+    for(const prop of ['starter','solution']){
+      list[i][prop]=list[i][prop].replaceAll('o.amount','o.'+quote('amount')).replaceAll('p.paid','p.'+quote('paid'));
+      if(key==='postgres')list[i][prop]=list[i][prop].replace('COUNT(*)','COUNT(*)::integer');
+    }
+  }
+  list[3].solution=list[3].solution.replace('COALESCE',spec.nullFn);
+  list[3].hints[1]=list[3].hints[1].replace('COALESCE로',spec.nullFn+'(p.paid, 0)으로');
+  return list;
+}
+const sessions=new Map();
+let dialect='sqlite',tasks,drafts,completed;
+function switchMode(key){
+  if(!Object.hasOwn(dialects,key))key='sqlite';
+  $('toast').hidden=true;
+  if(tasks){
+    const saved=sessions.get(dialect);
+    saved.guesses=Array.from(document.querySelectorAll('#predict input'),el=>el.value);
+    saved.reason=$('reason').value;
+  }
+  if(!sessions.has(key)){
+    const list=makeTasks(key);
+    sessions.set(key,{tasks:list,drafts:list.map(t=>t.starter),completed:new Set(),guesses:[],reason:''});
+  }
+  dialect=key;
+  const state=sessions.get(key);
+  ({tasks,drafts,completed}=state);
+  document.querySelectorAll('#predict input').forEach((el,i)=>el.value=state.guesses[i]||'');
+  $('reason').value=state.reason;
+  for(const b of $('modes').children)b.setAttribute('aria-pressed',b.dataset.db===key);
+  const d=dialects[key];
+  $('dialectNote').innerHTML=key==='sqlite'?d.note:
+    '<b>'+d.label+' 문법 연습</b> · 이 실습의 조회문을 SQLite로 변환해 실행합니다.';
+  select(current);
+}
+function setupModes(){
+  for(const [key,d] of Object.entries(dialects)){
+    const button=document.createElement('button');
+    button.dataset.db=key;
+    button.textContent=d.label;
+    button.onclick=()=>{
+      if(key===dialect)return;
+      switchMode(key);
+      try{localStorage.setItem('night-sql-dialect',key);}catch{}
+    };
+    $('modes').append(button);
+  }
+  let key;
+  try{key=localStorage.getItem('night-sql-dialect');}catch{}
+  switchMode(new URLSearchParams(location.search).get('db')||key||'sqlite');
+}
+function scriptText(){
+  const d=dialects[dialect],type=dialect==='oracle'?'NUMBER(10)':'INTEGER';
+  const sql=['-- '+d.label+' | 10-minute JOIN lab',
+    '-- Run only in an empty practice schema. Creates and populates orders and payments.',
+    '-- Stop if a table already exists. Run the setup once.',
+    'CREATE TABLE orders (order_id '+type+' PRIMARY KEY, amount '+type+' NOT NULL);',
+    'CREATE TABLE payments (payment_id '+type+' PRIMARY KEY, order_id '+type+' NOT NULL, paid '+type+' NOT NULL);'];
+  for(const [name,rows] of Object.entries(data())){
+    for(const row of rows)sql.push('INSERT INTO '+name+' VALUES ('+row.join(', ')+');');
+  }
+  tasks.forEach((task,i)=>sql.push('', '-- '+num(i)+' | '+task.step+' | '+expected(data(),i).join(', '), task.solution));
+  return sql.join('\n')+'\n';
+}
+function downloadSql(){
+  const url=URL.createObjectURL(new Blob([scriptText()],{type:'text/plain;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;
+  link.download='night-sql-'+dialect+(variant?'-changed':'')+'.sql';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+function guide(){
+  const d=dialects[dialect];
+  const rows=Object.entries(dialects).map(([key,v])=>
+    '<tr class="'+(key===dialect?'chosen':'')+'"><td>'+v.label+'</td><td>'+v.limit+'</td><td>'+v.nullFn+'(x, 0)</td></tr>').join('');
+  modal(d.label+' 문법과 실행 범위',
+    '<p>'+d.note+'</p><div class="scroll"><table class="compare"><thead><tr><th>문법</th><th>첫 한 행</th><th>NULL 대체</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<p>정렬한 뒤 첫 주문만 가져오는 예제입니다.</p><pre>'+esc(dialect==='mssql'?
+      'SELECT TOP (1) * FROM orders\nORDER BY order_id;':'SELECT * FROM orders\nORDER BY order_id\n'+d.limit+';')+'</pre>'+
+    '<p>브라우저 실행 엔진은 SQLite입니다. 다른 모드는 실습에 쓰는 정수 집계와 표에 나온 문법을 지원합니다. 실제 DB의 형 변환, 오류, 실행 계획까지 재현하지는 않습니다.</p>'+
+    '<p>실제 DB에서 확인하려면 <b>'+d.label+'용 SQL 파일</b>을 받으세요. 테이블 생성문, 현재 결제 데이터, 네 문제의 정답과 예상값을 담았습니다. orders와 payments가 없는 빈 실습 환경에서 한 번만 실행하세요.</p>',
+    [dismiss,[d.label+' SQL 받기',downloadSql,true]]);
+}
 let current=0, variant=false, worker, watchdog, notice, end=0, remaining=600;
 const data=()=>variant?changed:base;
 const fmt=n=>typeof n==='number'?n.toLocaleString('ko-KR',{maximumFractionDigits:8}):String(n);
@@ -394,7 +517,7 @@ function sync(){
   $('paint').scrollLeft=input.scrollLeft;
 }
 function paint(){
-  const tokens=/(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:[^']|'')*'|"(?:[^"]|"")*")|\b(SELECT|UNION|ALL|JOIN|INNER|LEFT|RIGHT|ORDER|FROM|BY|ON|AS|DISTINCT|WHERE|GROUP|HAVING|WITH|LIMIT|AND|OR|IS|NOT|NULL|CASE|WHEN|THEN|ELSE|END)\b|\b(SUM|AVG|COALESCE|COUNT|MAX|MIN|ROUND)\b|\b\d+(?:\.\d+)?\b/gi;
+  const tokens=/(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:[^']|'')*'|"(?:[^"]|"")*")|\b(SELECT|UNION|ALL|JOIN|INNER|LEFT|RIGHT|ORDER|FROM|BY|ON|AS|DISTINCT|WHERE|GROUP|HAVING|WITH|LIMIT|AND|OR|IS|NOT|NULL|CASE|WHEN|THEN|ELSE|END|TOP|FETCH|FIRST|ROW|ROWS|ONLY|DUAL|INTEGER)\b|\b(SUM|AVG|COALESCE|NVL|IFNULL|ISNULL|COUNT|MAX|MIN|ROUND)\b|\b\d+(?:\.\d+)?\b/gi;
   let index=0, html='';
   for(const match of input.value.matchAll(tokens)){
     const type=match[1]?'comment':match[2]?'str':match[3]?'kw':match[4]?'fn':'number';
@@ -459,13 +582,14 @@ function hint(n=0){
 $('hint').onclick=()=>hint();
 function solution(){
   const t=tasks[current];
-  modal('문제 '+num(current)+' · 정답 해설',
+  modal(dialects[dialect].label+' · 문제 '+num(current)+' 정답 해설',
     '<p>'+t.explain+'</p>'+table(t.columns,[expected(data(),current)])+
     (variant?'<p>위 표는 결제 5번이 15,000원인 경우입니다.</p>':'')+
     '<pre>'+esc(t.solution)+'</pre>',
     [dismiss,['편집기에 정답 넣기',()=>{edit(t.solution);input.focus();},true]]);
 }
 $('solution').onclick=solution;
+$('guide').onclick=guide;
 $('info').onclick=()=>modal('채점 기준',
   '<p>한 번에 SELECT 또는 WITH로 시작하는 조회문 하나를 실행하세요. 표시된 데이터에서 나온 첫 100행까지 볼 수 있습니다.</p>'+
   '<p>각 문제에서 요구한 순서대로 한 행에 숫자를 출력하세요. 열 이름은 자유입니다. 화면에 나온 값과 금액·분할 결제가 다른 추가 데이터의 결과를 비교합니다. 4번은 결제 기록이 없는 주문도 확인합니다.</p>'+
@@ -479,6 +603,7 @@ function fold(open){
 $('fold').onclick=()=>fold(!$('schema').classList.contains('open'));
 $('variant').onclick=()=>{
   stop();variant=!variant;
+  for(const saved of sessions.values())saved.guesses=[];
   document.querySelectorAll('#predict input').forEach(el=>el.value='');renderTables();empty();fold(true);
   toast('결제 번호 5 · '+(variant?'15,000원으로 변경':'20,000원으로 복원')+'했습니다.');
 };
@@ -501,12 +626,12 @@ $('timer').onclick=()=>{
   tick();
 };
 setInterval(()=>{if(end)tick();},300);
-$('restart').onclick=()=>modal('처음부터 풀기','<p>네 문제의 코드, 완료 기록, 타이머와 실습 데이터를 모두 초기화할까요?</p>',
+$('restart').onclick=()=>modal('처음부터 풀기','<p>모든 DB 문법의 코드, 완료 기록, 타이머와 실습 데이터를 초기화할까요?</p>',
   [dismiss,['처음부터',()=>{
-    completed.clear();
+    sessions.clear();
+    tasks=null;
     document.querySelectorAll('#predict input, #reason').forEach(el=>el.value='');
-    tasks.forEach((t,i)=>drafts[i]=t.starter);
-    end=0;remaining=600;tick();variant=false;fold(false);renderTables();select(0);
+    end=0;remaining=600;tick();variant=false;fold(false);renderTables();current=0;switchMode(dialect);
   },true]]);
 $('steps').onclick=event=>{
   const step=event.target.closest('button');
@@ -595,17 +720,88 @@ function run(){
     watchdog=setTimeout(()=>showError('실행 시간이 4초를 넘었습니다. 쿼리를 줄여서 다시 시도하세요.'),4000);
     const cases=[data(),variant?base:changed,checks[0]];
     if(current===3)cases.push(checks[1]);
-    worker.postMessage({query,cases,answers:cases.map(d=>expected(d,current))});
+    worker.postMessage({query,dialect,cases,answers:cases.map(d=>expected(d,current))});
   }catch(e){showError(e.message);}
   finally{URL.revokeObjectURL(url);}
 }
 $('run').onclick=run;
-renderTables();select(0);
+renderTables();setupModes();
 </script>
 <script id="runner" type="text/plain">
-function execute(SQL, query, data){
+// Translate only the clauses used in this integer aggregation lab. Tokens keep
+// quoted text and comments out of the rewrites. TOP belongs to its own SELECT.
+function compileExercise(source, mode){
+  if(mode==='sqlite')return source;
+  const tokens=source.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]|::|\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?|[\w$\u0080-\uffff]+|<=|>=|<>|!=|==|\|\||\S/g)||[];
+  const words=tokens.filter(t=>!t.startsWith('--')&&!t.startsWith('/*'));
+  const out=[], limits=new Map();
+  const token=i=>(words[i]||'').toUpperCase();
+  const integer=s=>/^\d+$/.test(s);
+  const unsupported=term=>{throw Error('선택한 모드에서 '+term+' 구문을 지원하지 않습니다. 문법 비교를 확인하세요.');};
+  let level=0;
+  function endSelect(){
+    if(limits.has(level)){
+      out.push('LIMIT',limits.get(level));
+      limits.delete(level);
+    }
+  }
+  for(let i=0;i<words.length;i++){
+    const t=token(i), next=token(i+1);
+    if(t==='(')level++;
+    if(t===')'||t===';')endSelect();
+    if(t===')')level--;
+    if(level<0)throw Error('닫는 괄호가 하나 더 있습니다.');
+    if(t==='LIMIT' && (mode==='oracle'||mode==='mssql'))unsupported(t);
+    if(t==='TOP' && ['SELECT','DISTINCT','ALL'].includes(token(i-1))){
+      if(mode!=='mssql')unsupported(t);
+      const wrapped=next==='(', n=token(i+(wrapped?2:1));
+      if(!integer(n)||(wrapped&&token(i+3)!==')')||limits.has(level))unsupported('TOP');
+      limits.set(level,n);
+      i+=wrapped?3:1;
+      if(['PERCENT','WITH'].includes(token(i+1)))unsupported('TOP PERCENT / WITH TIES');
+      continue;
+    }
+    if(t==='FETCH'&&['FIRST','NEXT'].includes(next)){
+      if(!['oracle','postgres'].includes(mode)||!integer(token(i+2))||
+         !['ROW','ROWS'].includes(token(i+3))||token(i+4)!=='ONLY')unsupported('FETCH');
+      out.push('LIMIT',token(i+2));
+      i+=4;
+      continue;
+    }
+    if(t==='::'){
+      if(mode!=='postgres'||!['INT','INTEGER','INT4','INT8','BIGINT'].includes(next))unsupported('::'+next);
+      let start=out.length-1;
+      if(out[start]===')'){
+        let nesting=1;
+        while(start>0&&nesting){
+          start--;
+          if(out[start]===')')nesting++;
+          if(out[start]==='(')nesting--;
+        }
+        if(/^(SUM|COUNT|MAX|MIN|COALESCE|ABS|CAST)$/i.test(out[start-1]))start--;
+      }else while(start>=2&&out[start-1]==='.')start-=2;
+      if(start<0)unsupported('::');
+      out.splice(start,0,'CAST','(');
+      out.push('AS','INTEGER',')');
+      i++;
+      continue;
+    }
+    if(next==='('&&['NVL','ISNULL','IFNULL'].includes(t)){
+      if(t!==({oracle:'NVL',mssql:'ISNULL',mysql:'IFNULL'})[mode])unsupported(t);
+      out.push('IFNULL');
+      continue;
+    }
+    if(t.startsWith('[')&&mode!=='mssql')unsupported('[]');
+    if(t.startsWith('\x60')&&mode!=='mysql')unsupported('백틱');
+    out.push(words[i]);
+  }
+  endSelect();
+  return out.join(' ');
+}
+function execute(SQL, query, data, dialect){
   const db=new SQL.Database();
   try{
+    if(dialect==='oracle')db.run("CREATE TABLE dual(dummy TEXT); INSERT INTO dual VALUES ('X');");
     db.run('CREATE TABLE orders(order_id INTEGER PRIMARY KEY, amount INTEGER NOT NULL);'+
            'CREATE TABLE payments(payment_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, paid INTEGER NOT NULL);');
     for(const row of data.orders)db.run('INSERT INTO orders VALUES (?,?)',row);
@@ -628,14 +824,16 @@ function execute(SQL, query, data){
     return result;
   }finally{db.close();}
 }
-self.onmessage=async({data:{query,cases,answers}})=>{
+self.onmessage=async({data:{query,dialect,cases,answers}})=>{
   try{
+    query=compileExercise(query,dialect);
+    if(dialect==='mssql')query=query.replace(/^;\s*(?=WITH\b)/i,'');
     if(!/^(?:(?:\s|;)|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:SELECT|WITH)\b/i.test(query))
       throw Error('SELECT 또는 WITH로 시작하는 조회문만 실행할 수 있습니다.');
     const SQL=await initSqlJs();
-    const output=execute(SQL,query,cases[0]);
+    const output=execute(SQL,query,cases[0],dialect);
     output.tested=cases.every((d,i)=>{
-      const result=i?execute(SQL,query,d):output;
+      const result=i?execute(SQL,query,d,dialect):output;
       return result.rows.length===1 && result.columns.length===answers[i].length &&
         answers[i].every((n,k)=>result.rows[0][k]===n);
     });
